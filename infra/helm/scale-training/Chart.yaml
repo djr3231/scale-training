@@ -1,0 +1,6 @@
+apiVersion: v2
+name: scale-training
+description: Distributed ticketing backend (gateway, catalog, orders, payments, notifications)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

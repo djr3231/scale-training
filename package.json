@@ -1,0 +1,27 @@
+{
+  "name": "scale-training",
+  "private": true,
+  "description": "A distributed ticketing backend for practicing microservices, cloud and high-scale design.",
+  "workspaces": [
+    "packages/*",
+    "services/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json",
+    "typecheck": "tsc -b tsconfig.build.json",
+    "clean": "tsc -b tsconfig.build.json --clean",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "node --test tests/e2e/*.test.mjs",
+    "seed": "node scripts/seed.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

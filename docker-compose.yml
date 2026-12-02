@@ -1,0 +1,210 @@
+# Local environment: the whole system on one machine.
+#   docker compose up -d --build                 start everything
+#   docker compose up -d --scale orders=3        run 3 replicas of a service
+#   docker compose --profile loadtest run --rm k6 run /scripts/flash-sale.js
+name: scale-training
+
+x-common-env: &common-env
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  REDIS_URL: redis://redis:6379
+  KAFKA_BROKERS: redpanda:9092
+  # Connections per replica. Total = replicas x pool. Postgres max_connections is 300 here.
+  DB_POOL_MAX: ${DB_POOL_MAX:-10}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+  OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-false}
+  OTEL_TRACES_SAMPLER: parentbased_traceidratio
+  OTEL_TRACES_SAMPLER_ARG: ${OTEL_SAMPLE_RATIO:-1.0}
+  # Compose does not need a long drain (no external load balancer to update).
+  SHUTDOWN_DRAIN_DELAY_MS: "1000"
+
+x-app: &app
+  restart: unless-stopped
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    topics-init: { condition: service_completed_successfully }
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health/ready"]
+    interval: 5s
+    timeout: 3s
+    retries: 20
+    start_period: 10s
+  deploy:
+    resources:
+      # Like Kubernetes limits: one Node.js process ~ one CPU core. Scale OUT with more replicas.
+      limits: { cpus: "1.0", memory: 512M }
+
+services:
+  # ---------------------------------------------------------------- infrastructure
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: app
+    command:
+      - postgres
+      - -c
+      - max_connections=300
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - log_min_duration_statement=250   # slow query log (ms)
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/compose/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d notifications"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7.4-alpine
+    # allkeys-lru: when memory is full, evict least recently used keys (cache behaviour).
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  redpanda:
+    # Kafka-compatible broker (single binary, no ZooKeeper) - lighter for laptops.
+    image: redpandadata/redpanda:v24.3.18
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=1G
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      - --rpc-addr=redpanda:33145
+      - --advertise-rpc-addr=redpanda:33145
+    ports: ["19092:19092", "9644:9644"]
+    volumes: [redpanda:/var/lib/redpanda/data]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  topics-init:
+    # Partitions = max parallelism of a consumer group. 6 partitions -> at most 6 busy consumers.
+    image: redpandadata/redpanda:v24.3.18
+    depends_on:
+      redpanda: { condition: service_healthy }
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        rpk -X brokers=redpanda:9092 topic create orders payments -p ${KAFKA_PARTITIONS:-6} -r 1 || true
+        rpk -X brokers=redpanda:9092 topic create orders.dlq payments.dlq -p 1 -r 1 || true
+        rpk -X brokers=redpanda:9092 topic list
+    restart: "no"
+
+  # ---------------------------------------------------------------- application
+  gateway:
+    <<: *app
+    build: { context: ., args: { SERVICE: gateway } }
+    image: scale-training/gateway:local
+    depends_on:
+      redis: { condition: service_healthy }
+    ports: ["8080:3000"]
+    environment:
+      <<: *common-env
+      OTEL_SERVICE_NAME: gateway
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
+      CATALOG_URL: http://catalog:3000
+      ORDERS_URL: http://orders:3000
+      RATE_LIMIT_PER_SEC: ${RATE_LIMIT_PER_SEC:-50}
+      RATE_LIMIT_BURST: ${RATE_LIMIT_BURST:-100}
+
+  catalog:
+    <<: *app
+    build: { context: ., args: { SERVICE: catalog } }
+    image: scale-training/catalog:local
+    environment:
+      <<: *common-env
+      OTEL_SERVICE_NAME: catalog
+      DATABASE_URL: postgres://app:app@postgres:5432/catalog
+      INVENTORY_STRATEGY: ${INVENTORY_STRATEGY:-redis}
+
+  orders:
+    <<: *app
+    build: { context: ., args: { SERVICE: orders } }
+    image: scale-training/orders:local
+    environment:
+      <<: *common-env
+      OTEL_SERVICE_NAME: orders
+      DATABASE_URL: postgres://app:app@postgres:5432/orders
+      CATALOG_URL: http://catalog:3000
+
+  payments:
+    <<: *app
+    build: { context: ., args: { SERVICE: payments } }
+    image: scale-training/payments:local
+    environment:
+      <<: *common-env
+      OTEL_SERVICE_NAME: payments
+      DATABASE_URL: postgres://app:app@postgres:5432/payments
+      PAYMENT_LATENCY_MS: ${PAYMENT_LATENCY_MS:-100}
+      PAYMENT_DECLINE_RATE: ${PAYMENT_DECLINE_RATE:-0.1}
+      PAYMENT_TRANSIENT_ERROR_RATE: ${PAYMENT_TRANSIENT_ERROR_RATE:-0.02}
+
+  notifications:
+    <<: *app
+    build: { context: ., args: { SERVICE: notifications } }
+    image: scale-training/notifications:local
+    environment:
+      <<: *common-env
+      OTEL_SERVICE_NAME: notifications
+      DATABASE_URL: postgres://app:app@postgres:5432/notifications
+      NOTIFY_FAILURE_RATE: ${NOTIFY_FAILURE_RATE:-0.01}
+
+  # ---------------------------------------------------------------- observability
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d"]
+    ports: ["9090:9090"]
+    volumes: ["./infra/compose/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    ports: ["3000:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    volumes:
+      - ./infra/compose/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/compose/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+  jaeger:
+    image: jaegertracing/jaeger:2.10.0
+    ports: ["16686:16686", "4318:4318"]
+
+  redpanda-console:
+    image: redpandadata/console:v2.8.10
+    profiles: ["tools"]
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+    ports: ["8081:8080"]
+    depends_on:
+      redpanda: { condition: service_healthy }
+
+  # ---------------------------------------------------------------- load testing
+  k6:
+    image: grafana/k6:1.3.0
+    profiles: ["loadtest"]
+    environment:
+      BASE_URL: http://gateway:3000
+    volumes: ["./load-tests:/scripts:ro"]
+
+volumes:
+  pgdata:
+  redpanda:

@@ -1,0 +1,112 @@
+# Default values. Override per environment: values-local.yaml (kind) / values-aws.yaml (EKS).
+
+image:
+  # Final image = <registry>/<service>:<tag>
+  registry: scale-training
+  tag: local
+  pullPolicy: IfNotPresent
+
+# Non-secret config shared by all services (becomes a ConfigMap).
+config:
+  LOG_LEVEL: info
+  KAFKA_BROKERS: redpanda:9092
+  KAFKA_SSL: "false"
+  REDIS_URL: redis://redis:6379
+  CATALOG_URL: http://catalog:3000
+  ORDERS_URL: http://orders:3000
+  OTEL_SDK_DISABLED: "true"
+  OTEL_TRACES_SAMPLER: parentbased_traceidratio
+  OTEL_TRACES_SAMPLER_ARG: "0.05"
+  # Must be < terminationGracePeriodSeconds. Time for endpoints/LB to stop sending traffic.
+  SHUTDOWN_DRAIN_DELAY_MS: "5000"
+  DB_POOL_MAX: "10"
+
+# Secrets. For real environments set secrets.create=false and provide a Secret named
+# secrets.existingSecret (e.g. synced from AWS Secrets Manager by External Secrets Operator).
+secrets:
+  create: true
+  existingSecret: ""
+  values:
+    JWT_SECRET: dev-secret-change-me
+    CATALOG_DATABASE_URL: postgres://app:app@postgres:5432/catalog
+    ORDERS_DATABASE_URL: postgres://app:app@postgres:5432/orders
+    PAYMENTS_DATABASE_URL: postgres://app:app@postgres:5432/payments
+    NOTIFICATIONS_DATABASE_URL: postgres://app:app@postgres:5432/notifications
+
+# Sync secrets from AWS Secrets Manager (needs External Secrets Operator + a ClusterSecretStore).
+externalSecrets:
+  enabled: false
+  secretStoreRef: aws-secrets-manager
+  remoteKey: ""          # Secrets Manager secret name (terraform output app_secret_arn)
+  refreshInterval: 1h
+
+# Create the per-service databases on a fresh server (RDS creates only one database).
+dbInit:
+  enabled: false
+  image: postgres:16-alpine
+  databases: [catalog, orders, payments, notifications]
+
+# Kafka topics are created by a Helm hook Job (pre-install/pre-upgrade).
+kafkaTopics:
+  enabled: true
+  image: redpandadata/redpanda:v24.3.18
+  partitions: 6
+  replicationFactor: 1
+  extraRpkFlags: ""   # e.g. "-X tls.enabled=true" for MSK with TLS
+
+ingress:
+  enabled: false
+  className: nginx
+  host: ""
+  annotations: {}
+
+networkPolicy:
+  enabled: true
+
+# KEDA autoscales Kafka consumers on consumer LAG instead of CPU.
+keda:
+  enabled: false
+  bootstrapServers: redpanda:9092
+  tls: false
+
+defaults:
+  replicas: 2
+  resources:
+    requests: { cpu: 250m, memory: 192Mi }
+    limits: { cpu: "1", memory: 512Mi }
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    minAvailable: 1
+
+services:
+  gateway:
+    env:
+      RATE_LIMIT_PER_SEC: "50"
+      RATE_LIMIT_BURST: "100"
+      AUTH_DEV_LOGIN: "true"
+  catalog:
+    databaseSecretKey: CATALOG_DATABASE_URL
+    env:
+      INVENTORY_STRATEGY: redis
+  orders:
+    databaseSecretKey: ORDERS_DATABASE_URL
+    env: {}
+  payments:
+    databaseSecretKey: PAYMENTS_DATABASE_URL
+    env:
+      PAYMENT_DECLINE_RATE: "0.1"
+    keda:
+      consumerGroup: payments-orders
+      topic: orders
+      lagThreshold: "100"
+  notifications:
+    databaseSecretKey: NOTIFICATIONS_DATABASE_URL
+    env: {}
+    keda:
+      consumerGroup: notifications-orders
+      topic: orders
+      lagThreshold: "200"

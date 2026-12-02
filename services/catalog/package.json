@@ -1,0 +1,13 @@
+{
+  "name": "@scale/catalog",
+  "version": "1.0.0",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -b",
+    "start": "node -r @scale/common/dist/tracing.js dist/main.js"
+  },
+  "dependencies": {
+    "@scale/common": "1.0.0"
+  }
+}

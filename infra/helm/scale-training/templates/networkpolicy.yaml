@@ -1,0 +1,26 @@
+{{- if .Values.networkPolicy.enabled }}
+# Zero-trust-ish: internal services accept traffic only from pods of this app.
+# Only the gateway may receive traffic from outside (ingress controller / load balancer).
+{{- $root := . }}
+{{- range $name, $svc := .Values.services }}
+{{- if ne $name "gateway" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-internal-only
+  labels: {{- include "st.labels" $root | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "st.selector" $name | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/part-of: scale-training }
+        # Allow Prometheus (any namespace labelled monitoring) to scrape /metrics.
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring }
+{{- end }}
+{{- end }}
+{{- end }}

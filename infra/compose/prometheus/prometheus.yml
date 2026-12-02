@@ -1,0 +1,19 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  # dns_sd with type A returns one target PER REPLICA (docker compose --scale works).
+  - job_name: app
+    dns_sd_configs:
+      - names: [gateway, catalog, orders, payments, notifications]
+        type: A
+        port: 3000
+        refresh_interval: 10s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: job_service
+  - job_name: redpanda
+    metrics_path: /public_metrics
+    static_configs:
+      - targets: ["redpanda:9644"]

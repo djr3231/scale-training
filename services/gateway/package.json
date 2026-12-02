@@ -1,0 +1,15 @@
+{
+  "name": "@scale/gateway",
+  "version": "1.0.0",
+  "private": true,
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -b",
+    "start": "node -r @scale/common/dist/tracing.js dist/main.js"
+  },
+  "dependencies": {
+    "@fastify/http-proxy": "^11.7.1",
+    "@fastify/jwt": "^10.2.9",
+    "@scale/common": "1.0.0"
+  }
+}

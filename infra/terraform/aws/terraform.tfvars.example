@@ -1,0 +1,11 @@
+# cp terraform.tfvars.example terraform.tfvars
+name        = "scale-training"
+environment = "dev"
+region      = "eu-west-1"
+
+# Cheap dev settings. For prod: single_nat_gateway=false, db_multi_az=true, bigger instances.
+single_nat_gateway  = true
+db_multi_az         = false
+db_read_replica     = false
+node_instance_types = ["m6i.large"]
+kafka_instance_type = "kafka.t3.small"

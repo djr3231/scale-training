@@ -1,0 +1,115 @@
+{{- $root := . }}
+{{- range $name, $svc := .Values.services }}
+{{- $replicas := default $root.Values.defaults.replicas $svc.replicas }}
+{{- $resources := default $root.Values.defaults.resources $svc.resources }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "st.labels" $root | nindent 4 }}
+    {{- include "st.selector" $name | nindent 4 }}
+spec:
+  {{- $hpa := merge (default dict $svc.hpa) $root.Values.defaults.hpa }}
+  {{- if not (or $hpa.enabled (and $root.Values.keda.enabled $svc.keda)) }}
+  replicas: {{ $replicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Zero-downtime deploys: start a new pod before stopping an old one.
+      maxUnavailable: 0
+      maxSurge: 25%
+  selector:
+    matchLabels: {{- include "st.selector" $name | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "st.labels" $root | nindent 8 }}
+        {{- include "st.selector" $name | nindent 8 }}
+      annotations:
+        # Roll pods when config changes.
+        checksum/config: {{ include (print $root.Template.BasePath "/configmap.yaml") $root | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3000"
+        prometheus.io/path: /metrics
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      # Spread replicas across zones and nodes: one zone/node failure must not take all replicas.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "st.selector" $name | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "st.selector" $name | nindent 14 }}
+      containers:
+        - name: {{ $name }}
+          image: "{{ $root.Values.image.registry }}/{{ $name }}:{{ $root.Values.image.tag }}"
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: 3000 }
+          envFrom:
+            - configMapRef: { name: {{ $root.Release.Name }}-config }
+          env:
+            - { name: OTEL_SERVICE_NAME, value: {{ $name | quote }} }
+            {{- if $svc.databaseSecretKey }}
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: {{ include "st.secretName" $root }}, key: {{ $svc.databaseSecretKey }} } }
+            {{- end }}
+            {{- if $svc.readDatabaseSecretKey }}
+            - name: DATABASE_READ_URL
+              valueFrom: { secretKeyRef: { name: {{ include "st.secretName" $root }}, key: {{ $svc.readDatabaseSecretKey }}, optional: true } }
+            {{- end }}
+            {{- if eq $name "gateway" }}
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: {{ include "st.secretName" $root }}, key: JWT_SECRET } }
+            {{- end }}
+            {{- range $k, $v := $svc.env }}
+            - { name: {{ $k }}, value: {{ $v | quote }} }
+            {{- end }}
+          resources: {{- toYaml $resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          # startup: give migrations time. liveness: restart if hung. readiness: remove from LB if deps down.
+          startupProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /health/ready, port: http }
+            periodSeconds: 5
+            failureThreshold: 2
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "st.labels" $root | nindent 4 }}
+    {{- include "st.selector" $name | nindent 4 }}
+spec:
+  selector: {{- include "st.selector" $name | nindent 4 }}
+  ports:
+    - { name: http, port: 3000, targetPort: http }
+{{- end }}

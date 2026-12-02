@@ -1,0 +1,78 @@
+# EKS. Fill the <...> placeholders from `terraform output` (see docs/DEPLOYMENT.md).
+image:
+  registry: <account-id>.dkr.ecr.<region>.amazonaws.com/scale-training
+  tag: "<git-sha>"
+  pullPolicy: IfNotPresent
+
+config:
+  LOG_LEVEL: info
+  # MSK bootstrap brokers (TLS port 9094)
+  KAFKA_BROKERS: <b-1.xxx.kafka.<region>.amazonaws.com:9094,b-2...>
+  KAFKA_SSL: "true"
+  # ElastiCache primary endpoint (in-transit encryption -> rediss://)
+  REDIS_URL: rediss://<primary-endpoint>:6379
+  OTEL_SDK_DISABLED: "false"
+  # e.g. an OpenTelemetry Collector DaemonSet that forwards to X-Ray / Grafana Tempo / Datadog
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.observability:4318
+  OTEL_TRACES_SAMPLER_ARG: "0.05"
+  SHUTDOWN_DRAIN_DELAY_MS: "10000"   # ALB deregistration takes a few seconds
+  DB_POOL_MAX: "10"
+
+# DB URLs (with passwords) and JWT secret come from AWS Secrets Manager through
+# External Secrets Operator -> a Secret called "scale-training-secrets". Nothing secret in git.
+secrets:
+  create: false
+  existingSecret: scale-training-secrets
+
+externalSecrets:
+  enabled: true
+  secretStoreRef: aws-secrets-manager
+  remoteKey: <terraform output app_secret_arn>
+
+dbInit:
+  enabled: true
+
+kafkaTopics:
+  enabled: true
+  partitions: 12
+  replicationFactor: 3
+  extraRpkFlags: "-X tls.enabled=true"
+
+ingress:
+  enabled: true
+  className: alb
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/healthcheck-path: /health/ready
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/certificate-arn: <acm-certificate-arn>
+
+keda:
+  enabled: true
+  bootstrapServers: <same as KAFKA_BROKERS>
+  tls: true
+
+defaults:
+  resources:
+    requests: { cpu: 500m, memory: 256Mi }
+    limits: { cpu: "1", memory: 512Mi }
+  hpa:
+    enabled: true
+    minReplicas: 3          # one per AZ
+    maxReplicas: 30
+    targetCPUUtilizationPercentage: 65
+  pdb:
+    minAvailable: 2
+
+services:
+  catalog:
+    databaseSecretKey: CATALOG_DATABASE_URL
+    readDatabaseSecretKey: CATALOG_DATABASE_READ_URL   # empty unless db_read_replica=true
+    env:
+      INVENTORY_STRATEGY: redis
+  gateway:
+    env:
+      AUTH_DEV_LOGIN: "false"   # use a real identity provider in production
+      RATE_LIMIT_PER_SEC: "20"
+      RATE_LIMIT_BURST: "40"

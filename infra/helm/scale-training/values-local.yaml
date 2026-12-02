@@ -1,0 +1,19 @@
+# kind / minikube. Images are loaded into the cluster with `kind load docker-image`.
+image:
+  registry: scale-training
+  tag: local
+  pullPolicy: IfNotPresent
+
+defaults:
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: "1", memory: 512Mi }
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+
+config:
+  SHUTDOWN_DRAIN_DELAY_MS: "2000"

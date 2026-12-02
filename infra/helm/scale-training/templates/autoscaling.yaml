@@ -1,0 +1,66 @@
+{{- $root := . }}
+{{- range $name, $svc := .Values.services }}
+{{- $hpa := merge (default dict $svc.hpa) $root.Values.defaults.hpa }}
+{{- $pdb := merge (default dict $svc.pdb) $root.Values.defaults.pdb }}
+{{- if and $root.Values.keda.enabled $svc.keda }}
+---
+# Kafka consumers scale on LAG: CPU can be low while thousands of messages wait.
+# Note: replicas above the partition count stay idle (one partition -> one consumer in a group).
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $name }}
+  labels: {{- include "st.labels" $root | nindent 4 }}
+spec:
+  scaleTargetRef: { name: {{ $name }} }
+  minReplicaCount: {{ $hpa.minReplicas }}
+  maxReplicaCount: {{ min $hpa.maxReplicas $root.Values.kafkaTopics.partitions }}
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: {{ $root.Values.keda.bootstrapServers | quote }}
+        consumerGroup: {{ $svc.keda.consumerGroup | quote }}
+        topic: {{ $svc.keda.topic | quote }}
+        lagThreshold: {{ $svc.keda.lagThreshold | quote }}
+        {{- if $root.Values.keda.tls }}
+        tls: enable
+        {{- end }}
+    - type: cpu
+      metricType: Utilization
+      metadata: { value: {{ $hpa.targetCPUUtilizationPercentage | quote }} }
+{{- else if $hpa.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $name }}
+  labels: {{- include "st.labels" $root | nindent 4 }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ $name }} }
+  minReplicas: {{ $hpa.minReplicas }}
+  maxReplicas: {{ $hpa.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ $hpa.targetCPUUtilizationPercentage }} }
+  behavior:
+    # Scale up fast, scale down slowly (avoid flapping).
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies: [{ type: Percent, value: 100, periodSeconds: 30 }]
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies: [{ type: Percent, value: 20, periodSeconds: 60 }]
+{{- end }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels: {{- include "st.labels" $root | nindent 4 }}
+spec:
+  minAvailable: {{ $pdb.minAvailable }}
+  selector:
+    matchLabels: {{- include "st.selector" $name | nindent 6 }}
+{{- end }}

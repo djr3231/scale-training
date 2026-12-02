@@ -1,0 +1,26 @@
+{{- if .Values.kafkaTopics.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-kafka-topics
+  labels: {{- include "st.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: rpk
+          image: {{ .Values.kafkaTopics.image }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              B="-X brokers={{ .Values.config.KAFKA_BROKERS }} {{ .Values.kafkaTopics.extraRpkFlags }}"
+              rpk $B topic create orders payments -p {{ .Values.kafkaTopics.partitions }} -r {{ .Values.kafkaTopics.replicationFactor }} || true
+              rpk $B topic create orders.dlq payments.dlq -p 1 -r {{ .Values.kafkaTopics.replicationFactor }} || true
+              rpk $B topic list
+{{- end }}

@@ -1,0 +1,5 @@
+scale-training deployed to namespace {{ .Release.Namespace }}.
+
+Try it:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/gateway 8080:3000
+  curl -s -XPOST localhost:8080/auth/token -H 'content-type: application/json' -d '{"userId":"alice"}'
