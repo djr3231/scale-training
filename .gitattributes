@@ -1,0 +1,4 @@
+# Always LF line endings, also when cloned on Windows (bash scripts break with CRLF).
+* text=auto eol=lf
+*.png binary
+*.jpg binary
